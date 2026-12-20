@@ -471,7 +471,7 @@ if(!S)S={items:SEED.map((r,i)=>({id:i+1,c:r[0],n:r[1],v:r[2],q:r[3]||0,p:r[4]||0
 S.orders=S.orders||[];S.no=S.no||1;if(S.min==null)S.min=2;
 let cart={},method="Efectivo",date=today(),open=null,sheetOn=false,newOn=false,tm;
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast("No se pudo guardar en este navegador")}}
-function toast(m){const t=$("#toast");t.textContent=m;t.style.display="block";clearTimeout(tm);tm=setTimeout(()=>t.style.display="none",2400)}
+function toast(m,ms){const t=$("#toast");t.textContent=m;t.style.display="block";clearTimeout(tm);tm=setTimeout(()=>t.style.display="none",ms||2400)}
 const byId=id=>S.items.find(x=>x.id==id);
 const label=it=>esc(it.n)+(it.v?` <span class="v">· ${esc(it.v)}</span>`:"");
 const toks=s=>norm(s).split(/\s+/).filter(Boolean);
@@ -655,8 +655,29 @@ function setSt(s){
  e.textContent=!URLs?"● Sin conectar · tocá para conectar con Google Sheets":s==="sync"?"● Sincronizando…":s==="off"?"● Sin conexión"+(Q.length?" · "+Q.length+" pendientes":""):"● Sincronizado con Google Sheets";
 }
 function push(op){if(!URLs)return;op.u=uid();Q.push(op);saveQ();flush()}
-async function post(o){return (await fetch(URLs,{method:"POST",body:JSON.stringify(o)})).json()}
-async function get(){const r=await (await fetch(URLs+"?action=state&_="+Date.now())).json();if(!r.ok)throw new Error(r.err||"error");return r}
+function jsonp(params){return new Promise((res,rej)=>{
+ const cb="cb"+uid().replace(/\W/g,""),sc=document.createElement("script");let done=false,t;
+ const end=()=>{done=true;clearTimeout(t);delete window[cb];sc.remove()};
+ window[cb]=d=>{if(done)return;end();res(d)};
+ sc.onerror=()=>{if(done)return;end();rej(new Error("No se pudo abrir el link. Revisá que termine en /exec y que el acceso sea Cualquier usuario"))};
+ t=setTimeout(()=>{if(done)return;end();rej(new Error("Google no respondió (¿acceso no es Cualquier usuario?)"))},30000);
+ sc.src=URLs+(URLs.indexOf("?")>=0?"&":"?")+params+"&callback="+cb+"&_="+Date.now();
+ document.head.appendChild(sc);
+})}
+async function post(o){return jsonp("m="+encodeURIComponent(JSON.stringify(o)))}
+async function get(){const r=await jsonp("action=state");if(!r.ok)throw new Error(r.err||"error");return r}
+async function sendChunks(arr,mk){
+ let cur=[];
+ const go=async()=>{if(!cur.length)return;const x=await post(mk(cur));if(!x.ok)throw new Error(x.err||"error");cur=[]};
+ for(const a of arr){cur.push(a);if(cur.length>1&&encodeURIComponent(JSON.stringify(mk(cur))).length>1500){cur.pop();await go();cur=[a]}}
+ await go();
+}
+async function initSheet(){
+ await sendChunks(S.items.map(i=>[i.id,i.c,i.n,i.v||"",i.q,i.p,i.k==null?"":i.k]),r=>({op:"items",u:uid(),rows:r}));
+ await sendChunks(S.orders,r=>({op:"orders",u:uid(),list:r}));
+ await sendChunks(S.sales,r=>({op:"sales",u:uid(),list:r}));
+ const x=await post({op:"min",u:uid(),v:S.min==null?2:S.min});if(!x.ok)throw new Error(x.err||"error");
+}
 const busyUI=()=>open!==null||oform!==null||oopen!==null||sheetOn||customOn||newOn||(document.activeElement&&document.activeElement.tagName==="INPUT");
 async function pull(force){
  const r=await get();if(Q.length&&!force)return;
@@ -677,9 +698,9 @@ async function connect(u){
  setSt("sync");
  try{
   const r=await get();
-  if(!r.items.length){const x=await post({op:"init",u:uid(),items:S.items,sales:S.sales,orders:S.orders,min:S.min});if(!x.ok)throw new Error(x.err||"error")}
+  if(!r.items.length)await initSheet();
   Q=[];saveQ();await pull(true);setSt("ok");toast("Conectado con Google Sheets");return true;
- }catch(e){URLs="";try{localStorage.removeItem(KU)}catch(_){}setSt("off");toast("No se pudo conectar. Revisá el link.");return false}
+ }catch(e){URLs="";try{localStorage.removeItem(KU)}catch(_){}setSt("off");toast("No se pudo conectar: "+(e&&e.message||e),9000);return false}
 }
 function openCfg(){
  sheetOn=true;$("#sheet").classList.add("on");renderBar();
